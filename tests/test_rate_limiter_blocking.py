@@ -11,7 +11,7 @@ def _fake_clock(monkeypatch, on_sleep=None):
         if on_sleep:
             on_sleep()
 
-    monkeypatch.setattr("traccia.processors.rate_limiter.time.time", lambda: now[0])
+    monkeypatch.setattr("traccia.processors.rate_limiter.time.monotonic", lambda: now[0])
     monkeypatch.setattr("traccia.processors.rate_limiter.time.sleep", sleep)
     return sleeps
 
@@ -61,3 +61,30 @@ def test_drops_when_another_span_takes_the_token_and_the_next_is_too_late(monkey
     assert other == [True]
     assert sleeps == [0.0625]
     assert limiter.get_stats()["dropped_spans"] == 1
+
+
+def test_wall_clock_changes_do_not_affect_token_refills(monkeypatch):
+    wall = [1000.0]
+    elapsed = [0.0]
+    monkeypatch.setattr("traccia.processors.rate_limiter.time.time", lambda: wall[0])
+    monkeypatch.setattr("traccia.processors.rate_limiter.time.monotonic", lambda: elapsed[0])
+    limiter = RateLimiter(max_spans_per_second=1, max_block_ms=0)
+    assert limiter.acquire()
+    wall[0] += 3600
+    assert not limiter.acquire()
+    wall[0] -= 7200
+    elapsed[0] += 1
+    assert limiter.acquire()
+
+
+def test_interrupted_sleep_preserves_original_exception(monkeypatch):
+    import pytest
+
+    def interrupt():
+        raise InterruptedError("sleep interrupted")
+
+    _fake_clock(monkeypatch, on_sleep=interrupt)
+    limiter = _empty_limiter(16)
+    with pytest.raises(InterruptedError, match="sleep interrupted"):
+        limiter.acquire()
+    assert limiter.acquire()

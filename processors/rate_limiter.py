@@ -59,7 +59,7 @@ class RateLimiter:
         # A span costs one token, so a rate below 1/s still needs room for one.
         self._max_tokens: float = max(max_spans_per_second, 1.0) if self.enabled else 0
         self._tokens: float = self._max_tokens
-        self._last_refill_time: float = time.time()
+        self._last_refill_time: float = time.monotonic()
         self._lock = threading.Lock()
         
         # Stats
@@ -106,7 +106,7 @@ class RateLimiter:
             
             # No tokens available, try blocking
             if self.max_block_ms > 0:
-                block_start = time.time()
+                block_start = time.monotonic()
                 blocked_ms = 0
                 # Time until the next token; if it is past max_block_ms, drop now
                 wait_ms = (1.0 - self._tokens) / self.max_spans_per_second * 1000
@@ -114,8 +114,10 @@ class RateLimiter:
                 while blocked_ms + wait_ms <= self.max_block_ms:
                     # Release lock while waiting to allow other threads
                     self._lock.release()
-                    time.sleep(wait_ms / 1000)
-                    self._lock.acquire()
+                    try:
+                        time.sleep(wait_ms / 1000)
+                    finally:
+                        self._lock.acquire()
                     
                     # Refill and try again (another thread may have taken the token)
                     self._refill_tokens()
@@ -124,7 +126,7 @@ class RateLimiter:
                         self._blocked_spans += 1
                         return True
                     
-                    blocked_ms = (time.time() - block_start) * 1000
+                    blocked_ms = (time.monotonic() - block_start) * 1000
                     wait_ms = (1.0 - self._tokens) / self.max_spans_per_second * 1000
             
             # Still no tokens after blocking - drop the span
@@ -146,7 +148,7 @@ class RateLimiter:
 
     def _refill_tokens(self) -> None:
         """Refill tokens based on elapsed time (token bucket algorithm)."""
-        now = time.time()
+        now = time.monotonic()
         elapsed = now - self._last_refill_time
         
         if self.max_spans_per_second and elapsed > 0:
